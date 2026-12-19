@@ -1,541 +1,421 @@
-const cube = document.getElementById("cube");
+const root = document.documentElement;
 const stage = document.getElementById("stage");
+const scene = document.getElementById("scene");
+const cube = document.getElementById("cube");
+const hint = document.getElementById("hint");
+const projectCard = document.getElementById("project");
+const faces = Array.from(document.querySelectorAll(".face"));
 const tabs = Array.from(document.querySelectorAll(".tab"));
+const pcubes = Array.from(document.querySelectorAll(".pcube"));
+// The six walls of every cube, for setting their opacity directly during the spin.
+const walls = new Map([cube, ...pcubes].map((el) => [el, Array.from(el.querySelectorAll(".face, .pcube__face, .side"))]));
+const cubeQuery = matchMedia("(min-width: 1100px) and (min-height: 600px)");
+const calmQuery = matchMedia("(prefers-reduced-motion: reduce)");
 
-/* ===== cube faces ===== */
-const FACE_ROT = {
-  front: { x: 0, y: 0 },
-  back: { x: 0, y: 180 },
-  right: { x: 0, y: -90 },
-  left: { x: 0, y: 90 },
-  top: { x: -90, y: 0 },
-  bottom: { x: 90, y: 0 },
+const ORDER = ["home", "projects", "skills", "contact"];
+// Neighbouring sections sit a quarter turn apart, so every step is one clean 90° roll.
+const ANGLE = { home: -90, projects: 0, skills: 90, contact: 180 };
+const TURN_MS = 700;      // same as the transform transition in styles.css
+
+/* Opening Projects, in seconds: wind-up, a lap of the drum, then a spring pulls it into place. */
+const SPIN = {
+  windUp: 0.26,    // the drum leans back before it goes
+  pullBack: 0.10,  // how far it leans back, 1 is a whole project
+  lap: 1.0,        // the fast part
+  settle: 1.0,     // the spring at the end
+  arrive: 4.5,     // speed at which it hits the spring, projects per second: more = flies further past
+  stiffness: 10,   // higher = the jerk back is sharper
+  damping: 0.35,   // lower = it rocks for longer
+  stagger: 0.05,   // each next cube comes to rest this much later
+  dolly: 300,      // the camera steps back this far during the lap...
+  pitch: 8,        // ...and looks down by this many degrees
 };
 
-const ORDER = ["top", "front", "bottom", "back", "right", "left"];
-let index = 0;
+const PERSPECTIVE = 1500; // same as .stage in styles.css
+const PUSH_BACK = 400;    // on Projects the cube steps back to make room for its neighbours
+const DRUM_STEP = 72;     // degrees between project cubes on the drum
 
-/* ===== right projects ===== */
-const projectsWrap = document.getElementById("right-projects");
-let projectsCreated = false;
+let current = "home";
+let angle = ANGLE.home;
+let project = 0;
+let away = 0;             // where the main cube is on the drum, 0 is the middle
+let radius = 1400;
+let finishTimer = 0;
+let pending = null;
+let spinFrame = 0;
+let spinFrom = 0;         // angle the cube had when the spin started
 
-function createProjectCubes() {
-  if (!projectsWrap) return;
-  if (projectsCreated) return;
-  projectsCreated = true;
+const count = pcubes.length;
+const isCube = () => root.classList.contains("is-cube");
+const wrap = (n) => ((n % count) + count + Math.floor(count / 2)) % count - Math.floor(count / 2);
+const fromHash = () => {
+  const id = location.hash.slice(1);
+  return ORDER.includes(id) ? id : null;
+};
 
-  const projects = [
-    { title: "Project One", corner: "from-tl", url: "/projects/project-one.html" },
-    { title: "Project Two", corner: "from-tr", url: "/projects/project-two.html" },
-    { title: "Project Three", corner: "from-bl", url: "/projects/project-three.html" },
-    { title: "Project Four", corner: "from-br", url: "/projects/project-four.html" },
-  ];
+/* ===== drum geometry ===== */
+// The tightest circle on which the cubes still pass each other without touching:
+// side by side when two of them swap places, and one behind the other when they stand still.
+const GAP = 40;
+function measure() {
+  const a = DRUM_STEP * Math.PI / 180;
+  const beside = (cube.offsetWidth + GAP) / (2 * Math.sin(a / 2));
+  const behind = (cube.offsetHeight + GAP) / (1 - Math.cos(a));
+  radius = Math.max(beside, behind);
+}
+function onDrum(slot, back, trail = 0) {
+  const a = slot * DRUM_STEP;
+  return `translateZ(${-back}px) translateZ(${-radius}px) rotateY(${a}deg) translateZ(${radius}px) rotateY(${-a * 0.9 + trail}deg) translateZ(calc(var(--z) * -1))`;
+}
 
-  projects.forEach((p) => {
-    const el = document.createElement("div");
-    el.className = `project-cube ${p.corner}`;
-    el.textContent = p.title;
+function drawCube() {
+  cube.style.transform = `${onDrum(away, current === "projects" ? PUSH_BACK : 0)} rotateX(${angle}deg)`;
+}
 
-    el.setAttribute("role", "link");
-    el.setAttribute("tabindex", "0");
-
-    el.addEventListener("click", () => {
-      window.location.href = p.url;
-    });
-
-    el.addEventListener("keydown", (e) => {
-      if (e.key === "Enter" || e.key === " ") window.location.href = p.url;
-    });
-
-    projectsWrap.appendChild(el);
+function drawDrum() {
+  const open = current === "projects";
+  pcubes.forEach((el, i) => {
+    const slot = wrap(i - project);
+    const seat = open ? slot : slot + Math.sign(slot) * 0.6; // waits further round when closed
+    const isMain = pending ? i === pending.from : slot === 0; // this one is played by the main cube
+    const jump = el.seat !== undefined && Math.abs(seat - el.seat) > 1.7;
+    if (jump) el.style.transition = "none";
+    el.style.transform = `${onDrum(seat, PUSH_BACK)} rotateX(0deg)`;
+    if (jump) { el.getBoundingClientRect(); el.style.transition = ""; }
+    el.seat = seat;
+    el.classList.toggle("is-main", isMain);
+    el.classList.toggle("is-shown", open && !isMain && Math.abs(slot) <= 1);
+    el.classList.toggle("is-middle", open && !isMain && slot === 0);
+    el.inert = !(open && !isMain && Math.abs(slot) === 1);
   });
 }
 
-function showProjects() {
-  if (!projectsWrap) return;
-  createProjectCubes();
+function withoutAnimation(fn) {
+  root.classList.remove("is-ready");
+  fn();
+  cube.getBoundingClientRect();
+  root.classList.add("is-ready");
+}
 
-  // FIX: гарантируем, что слой с проектами поверх куба и принимает клики
-  projectsWrap.style.pointerEvents = "auto";
-  projectsWrap.style.zIndex = "9999";
+/* ===== project drum ===== */
+function turnDrum(dir) {
+  finishSpin();
+  if (pending || count < 2) return;
+  const keepFocus = document.activeElement?.closest(".pcube") ? dir : 0;
+  pending = { from: project, keepFocus };
+  project = (project + dir + count) % count;
+  away = -dir;
+  cube.classList.add("is-away");
+  hint.classList.add("is-done");
+  drawCube();
+  drawDrum();
+  finishTimer = setTimeout(finishDrum, calmQuery.matches ? 0 : TURN_MS + 20);
+}
 
-  projectsWrap.classList.remove("is-faded");
-  projectsWrap.offsetHeight;
-
-  requestAnimationFrame(() => {
-    requestAnimationFrame(() => {
-      projectsWrap.classList.add("is-visible");
-    });
+// The arriving cube has landed: hand its place to the main cube without a visible change.
+function finishDrum() {
+  if (!pending) return;
+  clearTimeout(finishTimer);
+  const { keepFocus } = pending;
+  pending = null;
+  withoutAnimation(() => {
+    away = 0;
+    projectCard.innerHTML = projectHTML(C.projects[project], project);
+    cube.querySelectorAll(":scope > .side").forEach((el) => { el.innerHTML = sideHTML(C.projects[project]); });
+    cube.classList.remove("is-away");
+    drawCube();
+    drawDrum();
   });
+  if (keepFocus) pcubes[(project + keepFocus + count) % count].querySelector("button").focus({ preventScroll: true });
 }
 
-function fadeProjects() {
-  if (!projectsWrap) return;
+/* ----- revolver spin -----
+   Opening Projects is one movement on one clock: every cube rolls to its front face while the
+   drum makes a fast lap through all projects, and both stop together where they started. */
+const clamp01 = (n) => Math.min(1, Math.max(0, n));
 
-  projectsWrap.classList.remove("is-visible");
-  projectsWrap.classList.add("is-faded");
+const smooth = (n) => { const x = clamp01(n); return x * x * x * (x * (6 * x - 15) + 10); };
+const LAP_END = SPIN.windUp + SPIN.lap;
+const SPIN_END = LAP_END + SPIN.settle;
+const CATCH = 0.35; // the spring grabs the drum this far before its place
 
-  // чтобы скрытый слой не перехватывал события
-  projectsWrap.style.pointerEvents = "none";
+// How far the drum has turned after t seconds. Position and speed are continuous throughout,
+// so there is no moment where one movement stops and another one starts.
+function drumAt(t) {
+  if (t <= SPIN.windUp) return -SPIN.pullBack * (1 - Math.cos(Math.PI * Math.max(0, t) / SPIN.windUp)) / 2;
+  if (t <= LAP_END) {
+    const u = (t - SPIN.windUp) / SPIN.lap;
+    const end = count - CATCH;
+    return -SPIN.pullBack * (2 * u ** 3 - 3 * u ** 2 + 1)
+      + end * (3 * u ** 2 - 2 * u ** 3)
+      + SPIN.arrive * SPIN.lap * (u ** 3 - u ** 2);
+  }
+  const s = t - LAP_END;
+  const decay = SPIN.damping * SPIN.stiffness;
+  const wave = SPIN.stiffness * Math.sqrt(1 - SPIN.damping ** 2);
+  const b = (SPIN.arrive - decay * CATCH) / wave;
+  const spring = Math.exp(-decay * s) * (b * Math.sin(wave * s) - CATCH * Math.cos(wave * s));
+  return count + spring * (1 - smooth((s - 0.55 * SPIN.settle) / (0.45 * SPIN.settle)));
 }
 
-/* ===== left qrs (Contacts) ===== */
-const qrsWrap = document.getElementById("left-qrs");
-let qrsCreated = false;
+// The main cube plays the current project, so that project's own cube stays hidden.
+const isOwnDouble = (i, isMain) => !isMain && i === project;
+const clearWalls = () => walls.forEach((list) => list.forEach((wall) => { wall.style.opacity = ""; }));
 
-function createQrs() {
-  if (!qrsWrap) return;
-  if (qrsCreated) return;
-  qrsCreated = true;
-
-  const links = Array.from(document.querySelectorAll(".face--left .contact-card"));
-  const corners = ["from-tl", "from-tr", "from-bl", "from-br"];
-
-  links.slice(0, 4).forEach((a, idx) => {
-    const href = (a.getAttribute("href") || "").trim();
-    const data = href.length ? href : window.location.href;
-
-    const label = (
-      a.querySelector(".contact-card__label")?.textContent || `Link ${idx + 1}`
-    ).trim();
-
-    const el = document.createElement("div");
-    el.className = `qr-fly ${corners[idx] || ""}`;
-
-    const canvas = document.createElement("canvas");
-    canvas.className = "qr-fly__canvas";
-    canvas.dataset.qrText = data;
-
-    const cap = document.createElement("div");
-    cap.className = "qr-fly__label";
-    cap.textContent = label;
-
-    el.appendChild(canvas);
-    el.appendChild(cap);
-    qrsWrap.appendChild(el);
-
-    requestAnimationFrame(() => drawQrToCanvas(canvas, data));
-  });
-}
-
-function showQrs() {
-  if (!qrsWrap) return;
-  createQrs();
-
-  qrsWrap.classList.remove("is-faded");
-  qrsWrap.offsetHeight;
-
-  requestAnimationFrame(() => {
-    requestAnimationFrame(() => {
-      qrsWrap.classList.add("is-visible");
-    });
-  });
-}
-
-function fadeQrs() {
-  if (!qrsWrap) return;
-  qrsWrap.classList.remove("is-visible");
-  qrsWrap.classList.add("is-faded");
-}
-
-/* ===== QR generator (no libs, byte mode, versions 1..4, EC L, mask 0) ===== */
-function utf8Bytes(str) {
-  return new TextEncoder().encode(str);
-}
-
-function makeBitBuffer() {
-  const bits = [];
-  return {
-    push(value, length) {
-      for (let i = length - 1; i >= 0; i--) bits.push((value >>> i) & 1);
-    },
-    get length() {
-      return bits.length;
-    },
-    toBytes() {
-      const out = [];
-      for (let i = 0; i < bits.length; i += 8) {
-        let b = 0;
-        for (let j = 0; j < 8; j++) b = (b << 1) | (bits[i + j] || 0);
-        out.push(b);
-      }
-      return out;
-    },
+function spinAt(t) {
+  const speed = (drumAt(t + 0.01) - drumAt(t - 0.01)) / 0.02;
+  const ring = smooth((t - 0.08) / 0.4);             // the other cubes come in
+  const back = ring * (1 - smooth((t - LAP_END) / 0.6)); // those behind the middle one leave
+  const place = (el, i, isMain) => {
+    const order = Math.abs(wrap(i - project));
+    // Once the drum is caught, every next cube follows a little later than the one before it.
+    const lag = SPIN.stagger * order * smooth((t - LAP_END) / 0.2);
+    const raw = i - project - drumAt(t - lag);
+    const slot = raw - count * Math.round(raw / count);
+    const far = Math.abs(slot);
+    const roll = smooth((t - 0.14 - 0.06 * order) / (LAP_END - 0.02));
+    // Cubes trail behind the drum while it is fast and swing through when it stops.
+    const trail = Math.max(-12, Math.min(12, speed * 1.8));
+    const nod = t > SPIN.windUp ? (drumAt(t - lag - 0.05) - drumAt(t - lag)) * 9 * smooth((t - LAP_END + 0.1) / 0.2) : 0;
+    const seen = far < 1 ? 1 - 0.4 * far : 0.6 - 0.2 * (far - 1);
+    const beyond = clamp01((far - 1) / 0.5); // 0 up to the side places, 1 at the back
+    // Set on the walls themselves: an inherited variable would restyle everything inside them each frame.
+    const opacity = isOwnDouble(i, isMain) ? 0 : seen * (isMain ? 1 : ring + (back - ring) * beyond);
+    walls.get(el).forEach((wall) => { wall.style.opacity = opacity; });
+    el.style.transform = `${onDrum(slot, PUSH_BACK * roll, trail)} rotateX(${spinFrom + (angle - spinFrom) * roll + nod}deg)`;
   };
+  place(cube, project, true);
+  pcubes.forEach((el, i) => place(el, i, false));
+  // The camera starts after the drum and comes home after it.
+  const away = smooth((t - 0.12) / 0.6) * (1 - smooth((t - LAP_END + 0.12) / 0.9));
+  setCamera(away);
 }
 
-const QR_TOTAL_CW = [0, 26, 44, 70, 100];
-const QR_EC_CW_L = [0, 7, 10, 15, 20];
-const QR_DATA_CW_L = QR_TOTAL_CW.map((t, i) => (t ? t - QR_EC_CW_L[i] : 0));
-
-function pickVersionForBytes(n) {
-  const caps = [0, 17, 32, 53, 78];
-  for (let v = 1; v <= 4; v++) if (n <= caps[v]) return v;
-  return 4;
+function setCamera(away) {
+  scene.style.transformOrigin = `50% 50% ${-radius}px`;
+  scene.style.transform = `translateZ(${-SPIN.dolly * away}px) rotateX(${-SPIN.pitch * away}deg)`;
 }
 
-function buildCodewords(text) {
-  const data = utf8Bytes(text);
-  const version = pickVersionForBytes(data.length);
-  const bb = makeBitBuffer();
-
-  bb.push(0b0100, 4);
-  bb.push(data.length, 8);
-  for (const b of data) bb.push(b, 8);
-
-  bb.push(0, 4);
-  while (bb.length % 8 !== 0) bb.push(0, 1);
-
-  let bytes = bb.toBytes();
-  const dataCw = QR_DATA_CW_L[version];
-  const pads = [0xec, 0x11];
-  let padIdx = 0;
-
-  while (bytes.length < dataCw) bytes.push(pads[padIdx++ & 1]);
-
-  const ecLen = QR_EC_CW_L[version];
-  const ec = rsCompute(bytes, ecLen);
-  return { version, codewords: bytes.concat(ec) };
+function startSpin(from) {
+  spinFrom = from;
+  root.classList.add("is-spinning");
+  drawDrum();
+  spinAt(0);
+  let start = 0;
+  let warmUp = 6; // let the browser paint the cubes once before the clock starts, or the first lap stutters
+  const tick = (now) => {
+    if (warmUp > 0) { warmUp -= 1; start = now; }
+    const t = (now - start) / 1000;
+    spinAt(t);
+    // While the cubes only rock a little they can already be clicked.
+    root.classList.toggle("is-settling", t > LAP_END + 0.4);
+    if (t < SPIN_END) spinFrame = requestAnimationFrame(tick);
+    else finishSpin();
+  };
+  spinFrame = requestAnimationFrame(tick);
 }
 
-const GF_EXP = new Uint8Array(512);
-const GF_LOG = new Uint8Array(256);
+const isSpinning = () => root.classList.contains("is-spinning");
 
-(function initGf() {
-  let x = 1;
-  for (let i = 0; i < 255; i++) {
-    GF_EXP[i] = x;
-    GF_LOG[x] = i;
-    x <<= 1;
-    if (x & 0x100) x ^= 0x11d;
-  }
-  for (let i = 255; i < 512; i++) GF_EXP[i] = GF_EXP[i - 255];
-})();
-
-function gfMul(a, b) {
-  if (a === 0 || b === 0) return 0;
-  return GF_EXP[GF_LOG[a] + GF_LOG[b]];
-}
-
-function rsGenerator(ecLen) {
-  let poly = [1];
-  for (let i = 0; i < ecLen; i++) {
-    const next = new Array(poly.length + 1).fill(0);
-    for (let j = 0; j < poly.length; j++) {
-      next[j] ^= gfMul(poly[j], GF_EXP[i]);
-      next[j + 1] ^= poly[j];
-    }
-    poly = next;
-  }
-  return poly;
-}
-
-function rsCompute(dataBytes, ecLen) {
-  const gen = rsGenerator(ecLen);
-  const res = new Array(ecLen).fill(0);
-
-  for (const b of dataBytes) {
-    const factor = b ^ res[0];
-    res.shift();
-    res.push(0);
-    for (let j = 0; j < ecLen; j++) res[j] ^= gfMul(gen[j], factor);
-  }
-  return res;
-}
-
-function makeMatrix(size) {
-  const m = Array.from({ length: size }, () => Array(size).fill(null));
-  const reserved = Array.from({ length: size }, () => Array(size).fill(false));
-  return { m, reserved };
-}
-
-function setModule(ctx, r, c, val, isReserved = true) {
-  ctx.m[r][c] = val;
-  if (isReserved) ctx.reserved[r][c] = true;
-}
-
-function placeFinder(ctx, r0, c0) {
-  const size = ctx.m.length;
-  for (let r = -1; r <= 7; r++) {
-    for (let c = -1; c <= 7; c++) {
-      const rr = r0 + r;
-      const cc = c0 + c;
-      if (rr < 0 || rr >= size || cc < 0 || cc >= size) continue;
-
-      const onBorder = r === -1 || r === 7 || c === -1 || c === 7;
-      const inOuter = r >= 0 && r <= 6 && c >= 0 && c <= 6;
-      const inInner = r >= 2 && r <= 4 && c >= 2 && c <= 4;
-
-      if (onBorder) setModule(ctx, rr, cc, false);
-      else if (inOuter) {
-        setModule(ctx, rr, cc, r === 0 || r === 6 || c === 0 || c === 6 || inInner);
-      }
-    }
-  }
-}
-
-function placeAlignment(ctx, r0, c0) {
-  for (let r = -2; r <= 2; r++) {
-    for (let c = -2; c <= 2; c++) {
-      const rr = r0 + r;
-      const cc = c0 + c;
-      const dist = Math.max(Math.abs(r), Math.abs(c));
-      setModule(ctx, rr, cc, dist !== 1);
-    }
-  }
-}
-
-function placePatterns(ctx, version) {
-  const size = ctx.m.length;
-
-  placeFinder(ctx, 0, 0);
-  placeFinder(ctx, 0, size - 7);
-  placeFinder(ctx, size - 7, 0);
-
-  for (let i = 8; i < size - 8; i++) {
-    setModule(ctx, 6, i, i % 2 === 0);
-    setModule(ctx, i, 6, i % 2 === 0);
-  }
-
-  setModule(ctx, 4 * version + 9, 8, true);
-
-  const alignPos = { 1: [], 2: [6, 18], 3: [6, 22], 4: [6, 26] }[version];
-  if (alignPos && alignPos.length) {
-    for (const r of alignPos) {
-      for (const c of alignPos) {
-        const nearTL = r < 9 && c < 9;
-        const nearTR = r < 9 && c > size - 10;
-        const nearBL = r > size - 10 && c < 9;
-        if (nearTL || nearTR || nearBL) continue;
-        placeAlignment(ctx, r, c);
-      }
-    }
-  }
-
-  for (let i = 0; i < 9; i++) {
-    if (i !== 6) {
-      ctx.reserved[8][i] = true;
-      ctx.reserved[i][8] = true;
-    }
-  }
-  for (let i = size - 8; i < size; i++) {
-    ctx.reserved[8][i] = true;
-    ctx.reserved[i][8] = true;
-  }
-
-  ctx.reserved[8][8] = true;
-  ctx.reserved[7][8] = true;
-  ctx.reserved[8][7] = true;
-}
-
-function placeData(ctx, codewords) {
-  const size = ctx.m.length;
-
-  const bits = [];
-  for (const cw of codewords) {
-    for (let i = 7; i >= 0; i--) bits.push((cw >>> i) & 1);
-  }
-
-  let bitIdx = 0;
-  let dirUp = true;
-
-  for (let c = size - 1; c >= 1; c -= 2) {
-    if (c === 6) c--;
-    for (let rStep = 0; rStep < size; rStep++) {
-      const r = dirUp ? size - 1 - rStep : rStep;
-      for (let k = 0; k < 2; k++) {
-        const cc = c - k;
-        if (ctx.reserved[r][cc]) continue;
-        const bit = bits[bitIdx++] || 0;
-        ctx.m[r][cc] = !!bit;
-      }
-    }
-    dirUp = !dirUp;
-  }
-}
-
-function applyMask0(ctx) {
-  const size = ctx.m.length;
-  for (let r = 0; r < size; r++) {
-    for (let c = 0; c < size; c++) {
-      if (ctx.reserved[r][c]) continue;
-      if (((r + c) & 1) === 0) ctx.m[r][c] = !ctx.m[r][c];
-    }
-  }
-}
-
-function formatBits(ecLevelBits, mask) {
-  let data = ((ecLevelBits & 0b11) << 3) | (mask & 0b111);
-  let rem = data << 10;
-  const gen = 0x537;
-  for (let i = 14; i >= 10; i--) {
-    if (((rem >>> i) & 1) !== 0) rem ^= gen << (i - 10);
-  }
-  return (((data << 10) | (rem & 0x3ff)) ^ 0x5412) & 0x7fff;
-}
-
-function placeFormat(ctx, mask) {
-  const size = ctx.m.length;
-  const fmt = formatBits(0b01, mask);
-
-  const coords1 = [
-    [8, 0],[8, 1],[8, 2],[8, 3],[8, 4],[8, 5],[8, 7],[8, 8],
-    [7, 8],[5, 8],[4, 8],[3, 8],[2, 8],[1, 8],[0, 8],
-  ];
-
-  const coords2 = [
-    [size - 1, 8],[size - 2, 8],[size - 3, 8],[size - 4, 8],[size - 5, 8],
-    [size - 6, 8],[size - 7, 8],[8, size - 8],[8, size - 7],[8, size - 6],
-    [8, size - 5],[8, size - 4],[8, size - 3],[8, size - 2],[8, size - 1],
-  ];
-
-  for (let i = 0; i < 15; i++) {
-    const bit = ((fmt >>> (14 - i)) & 1) === 1;
-    const [r1, c1] = coords1[i];
-    const [r2, c2] = coords2[i];
-    setModule(ctx, r1, c1, bit);
-    setModule(ctx, r2, c2, bit);
-  }
-}
-
-function makeQrMatrix(text) {
-  const { version, codewords } = buildCodewords(text);
-  const size = 17 + 4 * version;
-  const ctx = makeMatrix(size);
-
-  placePatterns(ctx, version);
-  placeData(ctx, codewords);
-  applyMask0(ctx);
-  placeFormat(ctx, 0);
-
-  for (let r = 0; r < size; r++) {
-    for (let c = 0; c < size; c++) {
-      if (ctx.m[r][c] === null) ctx.m[r][c] = false;
-    }
-  }
-
-  return ctx.m;
-}
-
-function drawQrToCanvas(canvas, text) {
-  const matrix = makeQrMatrix(text);
-  const size = matrix.length;
-  const border = 3;
-
-  const dpr = Math.max(1, Math.floor(window.devicePixelRatio || 1));
-  const target = Math.max(64, Math.floor(canvas.clientWidth || 132));
-
-  canvas.width = target * dpr;
-  canvas.height = target * dpr;
-
-  const ctx = canvas.getContext("2d");
-  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-
-  ctx.fillStyle = "#fff";
-  ctx.fillRect(0, 0, target, target);
-
-  const modules = size + border * 2;
-  const scale = Math.max(1, Math.floor(target / modules));
-  const drawn = modules * scale;
-  const offset = Math.floor((target - drawn) / 2);
-
-  ctx.fillStyle = "#0b1220";
-  for (let r = 0; r < size; r++) {
-    for (let c = 0; c < size; c++) {
-      if (!matrix[r][c]) continue;
-      const x = offset + (c + border) * scale;
-      const y = offset + (r + border) * scale;
-      ctx.fillRect(x, y, scale, scale);
-    }
-  }
-}
-
-/* ===== state ===== */
-function setActive(face) {
-  const rot = FACE_ROT[face];
-  cube.style.transform = `translate(-50%, -50%) rotateX(${rot.x}deg) rotateY(${rot.y}deg)`;
-
-  tabs.forEach((btn) =>
-    btn.classList.toggle("is-active", btn.dataset.face === face)
-  );
-
-  const i = ORDER.indexOf(face);
-  if (i !== -1) index = i;
-
-  if (face === "right") showProjects();
-  else fadeProjects();
-
-  if (face === "left") showQrs();
-  else fadeQrs();
-}
-
-tabs.forEach((btn) =>
-  btn.addEventListener("click", () => setActive(btn.dataset.face))
-);
-
-/* ===== navigation ===== */
-function step(dir) {
-  index = (index + dir + ORDER.length) % ORDER.length;
-  setActive(ORDER[index]);
-}
-
-/* ===== wheel (desktop) ===== */
-let wheelLock = false;
-
-stage.addEventListener(
-  "wheel",
-  (e) => {
-    // FIX: wheel не должен ломать клики по проектам/ссылкам
-    if (e.target.closest(".project-cube, .contact-card, a, button")) return;
-
-    e.preventDefault();
-    if (wheelLock) return;
-
-    step(e.deltaY > 0 ? 1 : -1);
-    wheelLock = true;
-    setTimeout(() => (wheelLock = false), 250);
-  },
-  { passive: false }
-);
-
-/* ===== swipe (touch only) ===== */
-const isTouchDevice = window.matchMedia("(pointer: coarse)").matches;
-
-if (isTouchDevice) {
-  let startX = 0;
-  let startY = 0;
-  let tracking = false;
-
-  stage.addEventListener("pointerdown", (e) => {
-    if (e.pointerType !== "touch") return;
-    tracking = true;
-    stage.setPointerCapture(e.pointerId);
-    startX = e.clientX;
-    startY = e.clientY;
-  });
-
-  stage.addEventListener("pointerup", (e) => {
-    if (!tracking) return;
-    tracking = false;
-    stage.releasePointerCapture(e.pointerId);
-
-    const dx = e.clientX - startX;
-    const dy = e.clientY - startY;
-
-    if (Math.abs(dx) < 30 && Math.abs(dy) < 30) return;
-
-    if (Math.abs(dy) > Math.abs(dx)) step(dy > 0 ? -1 : 1);
-    else step(dx > 0 ? -1 : 1);
+// The lap is over (or a project was chosen mid-spin): settle in the final position.
+function finishSpin() {
+  if (!isSpinning()) return;
+  cancelAnimationFrame(spinFrame);
+  withoutAnimation(() => {
+    root.classList.remove("is-spinning", "is-settling");
+    clearWalls();
+    setCamera(0);
+    drawCube();
+    drawDrum();
   });
 }
 
-/* ===== keep QR crisp on resize ===== */
-window.addEventListener("resize", () => {
-  document.querySelectorAll(".qr-fly__canvas").forEach((c) => {
-    const t = c.dataset.qrText;
-    if (t) drawQrToCanvas(c, t);
-  });
+// Leaving Projects mid-spin: carry on smoothly from wherever the cubes are right now.
+function releaseSpin() {
+  if (!isSpinning()) return;
+  cancelAnimationFrame(spinFrame);
+  cube.getBoundingClientRect();
+  root.classList.remove("is-spinning", "is-settling");
+    clearWalls();
+  setCamera(0);
+}
+
+scene.addEventListener("click", (e) => {
+  const hit = e.target.closest(".pcube__hit");
+  if (hit) turnDrum(wrap(Number(hit.closest(".pcube").dataset.project) - project));
 });
 
+/* ===== sections ===== */
+function markTab(id) {
+  tabs.forEach((tab) => {
+    const active = tab.hash === `#${id}`;
+    tab.classList.toggle("is-active", active);
+    if (active) tab.setAttribute("aria-current", "true");
+    else tab.removeAttribute("aria-current");
+  });
+}
+
+const HINTS = {
+  home: "Scroll or use the arrow keys to turn the cube",
+  projects: "Swipe sideways, press ← → or click a cube to switch projects",
+};
+const seenHints = new Set();
+function showHint(id) {
+  const text = seenHints.has(id) ? "" : HINTS[id];
+  hint.classList.toggle("is-done", !text);
+  if (text) hint.textContent = text;
+  seenHints.add(id);
+}
+
+function show(id) {
+  if (id === "projects") finishSpin();
+  else releaseSpin();
+  finishDrum();
+  const changed = current !== id;
+  current = id;
+  markTab(id);
+  if (!isCube()) return;
+  const from = angle;
+  angle += ((ANGLE[id] - angle + 540) % 360 + 360) % 360 - 180; // shortest way round
+  if (changed && id === "projects" && count > 2 && !calmQuery.matches) {
+    startSpin(from);
+  } else {
+    drawCube();
+    drawDrum();
+  }
+  if (changed || !seenHints.size) showHint(id);
+  // Hidden faces stay visible through the glass but cannot be focused or clicked.
+  faces.forEach((face) => { face.inert = face.id !== id; });
+}
+
+function go(id) {
+  show(id);
+  history.replaceState(null, "", `#${id}`);
+}
+
+function step(dir) {
+  const next = ORDER.indexOf(current) + dir;
+  if (next >= 0 && next < ORDER.length) go(ORDER[next]);
+}
+
+// Sideways means "next project" on Projects and "next section" everywhere else.
+function sideways(dir) {
+  if (current === "projects") turnDrum(dir);
+  else step(dir);
+}
+
+/* ===== layout mode ===== */
+function applyMode() {
+  finishSpin();
+  finishDrum();
+  root.classList.toggle("is-cube", cubeQuery.matches);
+  if (isCube()) {
+    scrollTo(0, 0);
+    show(current);
+  } else {
+    cube.style.transform = "";
+    faces.forEach((face) => { face.inert = false; });
+    document.getElementById(current).scrollIntoView({ behavior: "instant" });
+  }
+}
+cubeQuery.addEventListener("change", applyMode);
+addEventListener("resize", () => {
+  if (!isCube()) return;
+  finishSpin();
+  measure();
+  withoutAnimation(() => { drawCube(); drawDrum(); });
+});
+
+/* ===== input ===== */
+document.addEventListener("click", (e) => {
+  const link = e.target.closest('a[href^="#"]');
+  if (!link || !isCube()) return;
+  const id = link.hash.slice(1);
+  if (!ORDER.includes(id)) return;
+  e.preventDefault();
+  go(id);
+});
+
+addEventListener("hashchange", () => {
+  const id = fromHash();
+  if (id) show(id);
+});
+
+/* Mouse wheel and trackpad. One swipe is one step: after the fingers leave the trackpad macOS
+   keeps sending a fading tail of events for about a second, and that tail must not count. */
+const swipe = { time: 0, axis: "", sum: 0, armed: true, lockedUntil: 0, peak: 0, last: 0 };
+stage.addEventListener("wheel", (e) => {
+  if (!isCube() || e.ctrlKey) return;
+  const now = performance.now();
+  if (now - swipe.time > 160) Object.assign(swipe, { axis: "", sum: 0, armed: true, peak: 0, last: 0 });
+  swipe.time = now;
+
+  // The direction is decided once per swipe, so a slightly diagonal one does not do both things.
+  if (!swipe.axis) swipe.axis = Math.abs(e.deltaX) > Math.abs(e.deltaY) ? "x" : "y";
+  // Sideways belongs to the projects. Elsewhere it stays with the browser (back and forward).
+  if (swipe.axis === "x" && current !== "projects") return;
+  e.preventDefault();
+
+  const unit = e.deltaMode === 1 ? 33 : 1; // some mice report lines instead of pixels
+  const delta = (swipe.axis === "x" ? e.deltaX : e.deltaY) * unit;
+  const size = Math.abs(delta);
+  if (!swipe.armed) {
+    // A new push: the movement grew again, or never faded (a wheel still turning, fingers still moving).
+    const pushed = size > 12 && (size > swipe.last * 1.6 || size >= swipe.peak * 0.9);
+    swipe.last = size;
+    if (now < swipe.lockedUntil) { swipe.peak = Math.max(swipe.peak, size); return; }
+    if (!pushed) return;
+    Object.assign(swipe, { armed: true, sum: 0, peak: 0 });
+  }
+  swipe.sum += delta;
+  swipe.peak = Math.max(swipe.peak, size);
+  swipe.last = size;
+  if (Math.abs(swipe.sum) < 30) return;
+  const dir = Math.sign(swipe.sum);
+  Object.assign(swipe, { armed: false, sum: 0, lockedUntil: now + TURN_MS + 50 });
+  if (swipe.axis === "x") turnDrum(dir);
+  else step(dir);
+}, { passive: false });
+
+addEventListener("keydown", (e) => {
+  if (!isCube() || e.altKey || e.ctrlKey || e.metaKey) return;
+  if (e.key === "ArrowRight") sideways(1);
+  else if (e.key === "ArrowLeft") sideways(-1);
+  else if (e.key === "ArrowDown" || e.key === "PageDown") step(1);
+  else if (e.key === "ArrowUp" || e.key === "PageUp") step(-1);
+  else return;
+  e.preventDefault();
+});
+
+let touch = null;
+stage.addEventListener("touchstart", (e) => {
+  touch = e.touches.length === 1 ? { x: e.touches[0].clientX, y: e.touches[0].clientY } : null;
+}, { passive: true });
+stage.addEventListener("touchend", (e) => {
+  if (!touch || !isCube()) return;
+  const dx = e.changedTouches[0].clientX - touch.x;
+  const dy = e.changedTouches[0].clientY - touch.y;
+  touch = null;
+  if (Math.max(Math.abs(dx), Math.abs(dy)) < 40) return;
+  if (Math.abs(dx) > Math.abs(dy)) sideways(dx < 0 ? 1 : -1);
+  else step(dy < 0 ? 1 : -1);
+}, { passive: true });
+
+/* ===== scroll mode: highlight the section in view ===== */
+const observer = new IntersectionObserver((entries) => {
+  if (isCube()) return;
+  entries.forEach((entry) => {
+    if (entry.isIntersecting) { current = entry.target.id; markTab(current); }
+  });
+}, { rootMargin: "-45% 0px -50% 0px" });
+faces.forEach((face) => observer.observe(face));
+
 /* ===== init ===== */
-setActive("top");
+document.getElementById("year").textContent = new Date().getFullYear();
+measure();
+current = fromHash() || "home";
+show(current);
+// The sections were empty when the browser handled the #link, so scroll again.
+if (!isCube() && fromHash()) document.getElementById(current).scrollIntoView({ behavior: "instant" });
+// Enable the turn animation only after the first position is set.
+requestAnimationFrame(() => requestAnimationFrame(() => root.classList.add("is-ready")));

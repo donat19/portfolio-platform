@@ -21,8 +21,11 @@ function projectHTML(p, i) {
     ? `<a class="btn" href="${p.demo}" ${ext} aria-label="${p.title} live demo">${icon("out")}Live demo</a>` : "";
   return `${picture}<div class="project__text"><p class="project__count">Project ${i + 1} of ${C.projects.length}</p>
     <h2>${p.title}</h2><p>${p.text}</p><p class="project__stack">${p.stack.join(", ")}</p>
-    <div class="actions">${github}${demo}</div></div>`;
+    <div class="actions">${github}${demo}
+      <a class="btn" href="#contact" aria-label="Contact me about ${p.title}">${icon("mail")}Contact me</a></div></div>`;
 }
+const dotsHTML = C.projects.map((p, i) =>
+  `<button class="dot" data-go="${i}" aria-label="Project ${i + 1} of ${C.projects.length}, ${p.title}"></button>`).join("");
 
 document.getElementById("home").innerHTML = `<div class="card home">
   <div class="home__photo"><img class="home__backdrop" src="${C.backdrop}" alt="">
@@ -37,7 +40,8 @@ document.getElementById("home").innerHTML = `<div class="card home">
 document.getElementById("projects").innerHTML = `
   <div class="card project" id="project" aria-live="polite">${projectHTML(C.projects[0], 0)}</div>
   <div class="strip"><h2>Projects</h2><ul>${C.projects.map((p, i) =>
-    `<li class="card project">${projectHTML(p, i)}</li>`).join("")}</ul></div>`;
+    `<li class="card project">${projectHTML(p, i)}</li>`).join("")}</ul><div class="dots">${dotsHTML}</div></div>`;
+document.getElementById("dots").innerHTML = dotsHTML;
 
 document.getElementById("skills").innerHTML = `<div class="card skills"><div class="tiles"><h2>Skills</h2>${
   Object.entries(C.skills).map(([g, items]) => `<div class="tile tile--${g.toLowerCase()}"><h3>${g}</h3>

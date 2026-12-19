@@ -43,6 +43,7 @@ let radius = 1400;
 let finishTimer = 0;
 let pending = null;
 let spinFrame = 0;
+let glideTo = null;       // project a dot is taking us to
 let spinFrom = 0;         // angle the cube had when the spin started
 
 const count = pcubes.length;
@@ -73,6 +74,7 @@ function drawCube() {
 }
 
 function drawDrum() {
+  markDots(cubeDots, glideTo ?? project);
   const open = current === "projects";
   pcubes.forEach((el, i) => {
     const slot = wrap(i - project);
@@ -98,6 +100,56 @@ function withoutAnimation(fn) {
 }
 
 /* ===== project drum ===== */
+function fillMainCube() {
+  projectCard.innerHTML = projectHTML(C.projects[project], project);
+  cube.querySelectorAll(":scope > .side").forEach((el) => { el.innerHTML = sideHTML(C.projects[project]); });
+}
+
+const cubeDots = Array.from(document.querySelectorAll("#dots .dot"));
+function markDots(dots, active) {
+  dots.forEach((dot, i) => {
+    if (i === active) dot.setAttribute("aria-current", "true");
+    else dot.removeAttribute("aria-current");
+  });
+}
+
+// Jump to any project from its dot, the short way round and in one movement.
+function goToProject(target) {
+  finishSpin();
+  finishDrum();
+  const way = wrap(target - project);
+  if (!way) return;
+  if (Math.abs(way) === 1 || calmQuery.matches) {
+    if (Math.abs(way) === 1) return turnDrum(way);
+    project = target;
+    withoutAnimation(() => { fillMainCube(); drawDrum(); });
+    return;
+  }
+  glideTo = target;
+  hint.classList.add("is-done");
+  root.classList.add("is-spinning", "is-gliding");
+  drawDrum();
+  const length = 500 + 250 * Math.abs(way);
+  let start = 0;
+  const tick = (now) => {
+    start ||= now;
+    const t = clamp01((now - start) / length);
+    const turned = way * (t < 0.5 ? 4 * t ** 3 : 1 - (2 - 2 * t) ** 3 / 2);
+    [cube, ...pcubes].forEach((el, n) => {
+      const i = n === 0 ? project : n - 1;
+      const raw = i - project - turned;
+      const slot = raw - count * Math.round(raw / count);
+      const far = Math.abs(slot);
+      const opacity = n > 0 && i === project ? 0 : far < 1 ? 1 - 0.4 * far : Math.max(0, 1.6 - far);
+      walls.get(el).forEach((wall) => { wall.style.opacity = opacity; });
+      el.style.transform = `${onDrum(slot, PUSH_BACK)} rotateX(${n === 0 ? angle : 0}deg)`;
+    });
+    if (t < 1) spinFrame = requestAnimationFrame(tick);
+    else finishSpin();
+  };
+  spinFrame = requestAnimationFrame(tick);
+}
+
 function turnDrum(dir) {
   finishSpin();
   if (pending || count < 2) return;
@@ -120,8 +172,7 @@ function finishDrum() {
   pending = null;
   withoutAnimation(() => {
     away = 0;
-    projectCard.innerHTML = projectHTML(C.projects[project], project);
-    cube.querySelectorAll(":scope > .side").forEach((el) => { el.innerHTML = sideHTML(C.projects[project]); });
+    fillMainCube();
     cube.classList.remove("is-away");
     drawCube();
     drawDrum();
@@ -222,7 +273,12 @@ function finishSpin() {
   if (!isSpinning()) return;
   cancelAnimationFrame(spinFrame);
   withoutAnimation(() => {
-    root.classList.remove("is-spinning", "is-settling");
+    if (glideTo !== null) {
+      project = glideTo;
+      glideTo = null;
+      fillMainCube();
+    }
+    root.classList.remove("is-spinning", "is-settling", "is-gliding");
     clearWalls();
     setCamera(0);
     drawCube();
@@ -234,8 +290,9 @@ function finishSpin() {
 function releaseSpin() {
   if (!isSpinning()) return;
   cancelAnimationFrame(spinFrame);
+  glideTo = null;
   cube.getBoundingClientRect();
-  root.classList.remove("is-spinning", "is-settling");
+  root.classList.remove("is-spinning", "is-settling", "is-gliding");
     clearWalls();
   setCamera(0);
 }
@@ -243,6 +300,32 @@ function releaseSpin() {
 scene.addEventListener("click", (e) => {
   const hit = e.target.closest(".pcube__hit");
   if (hit) turnDrum(wrap(Number(hit.closest(".pcube").dataset.project) - project));
+});
+
+document.getElementById("dots").addEventListener("click", (e) => {
+  const dot = e.target.closest(".dot");
+  if (dot) goToProject(Number(dot.dataset.go));
+});
+
+/* On phones the projects are a strip, its dots follow the swipe */
+const strip = document.querySelector(".strip ul");
+const stripDots = Array.from(document.querySelectorAll(".strip .dot"));
+const stripCards = Array.from(strip.children);
+const markStrip = () => {
+  const atEnd = strip.scrollLeft + strip.clientWidth >= strip.scrollWidth - 4;
+  const x = (el) => Math.abs(el.offsetLeft - stripCards[0].offsetLeft - strip.scrollLeft);
+  const nearest = stripCards.reduce((best, el, i) => (x(el) < x(stripCards[best]) ? i : best), 0);
+  markDots(stripDots, atEnd ? count - 1 : nearest);
+};
+strip.addEventListener("scroll", markStrip, { passive: true });
+markStrip();
+document.querySelector(".strip .dots").addEventListener("click", (e) => {
+  const dot = e.target.closest(".dot");
+  if (!dot) return;
+  strip.scrollTo({
+    left: stripCards[dot.dataset.go].offsetLeft - stripCards[0].offsetLeft,
+    behavior: calmQuery.matches ? "auto" : "smooth",
+  });
 });
 
 /* ===== sections ===== */
@@ -274,6 +357,7 @@ function show(id) {
   const changed = current !== id;
   current = id;
   markTab(id);
+  root.classList.toggle("on-projects", id === "projects");
   if (!isCube()) return;
   const from = angle;
   angle += ((ANGLE[id] - angle + 540) % 360 + 360) % 360 - 180; // shortest way round

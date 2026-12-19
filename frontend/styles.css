@@ -200,6 +200,30 @@ h3{ line-height: 1.25; }
 .strip ul::-webkit-scrollbar{ display: none; }
 .strip li{ flex: 0 0 86%; min-width: 0; scroll-snap-align: start; }
 
+/* Dots: one per project, the long one is where you are */
+.dots{ display: flex; justify-content: center; margin-top: 10px; }
+.dots--cube{ display: none; }
+.dot{
+  display: grid;
+  place-items: center;
+  width: 40px;
+  height: 44px;
+  padding: 0;
+  border: 0;
+  background: none;
+  cursor: pointer;
+}
+.dot::before{
+  content: "";
+  width: 11px;
+  height: 11px;
+  border-radius: 6px;
+  background: rgba(163,177,198,0.55);
+  transition: width 260ms ease, background-color 260ms ease;
+}
+.dot:hover::before{ background: var(--text); }
+.dot[aria-current]::before{ width: 30px; background: var(--accent); }
+
 /* ===== Skills ===== */
 .tiles{ display: grid; gap: 14px; }
 .tile{
@@ -264,6 +288,14 @@ h3{ line-height: 1.25; }
   .tab{ padding: 0 13px; }
   .actions .btn{ width: 100%; }
   .pop__text{ font-size: 0.74em; }
+  /* Short enough for the card and its dots to fit on one phone screen */
+  .strip .shot{ aspect-ratio: 2.1; }
+  .strip .cover{ font-size: 0.85em; }
+  .strip h2{ margin-bottom: 10px; }
+  .strip .project{ gap: 0.9em; padding: 18px; }
+  .strip .project h2{ font-size: 1.75em; margin: 0; }
+  .strip .project .actions{ margin-top: 1em; }
+  .strip .project .btn{ flex: 1; width: auto; min-width: 0; padding: 0 10px; }
 }
 
 /* ===== 3D cube (wide screens) ===== */
@@ -348,6 +380,12 @@ h3{ line-height: 1.25; }
 .is-cube .side--right{ transform: rotateY(90deg) translateZ(calc(var(--w) / 2 + 2px)) scale(4); }
 .is-cube .side--left{ transform: rotateY(-90deg) translateZ(calc(var(--w) / 2 + 2px)) scale(4); }
 
+/* Smooth edges. The browser cuts a tilted layer along whole pixels, so a border lying exactly on
+   its edge turns into a staircase. This almost invisible outline moves the edge outwards: the
+   border ends up inside the layer, where it is filtered smoothly. It must not be fully
+   transparent, or the browser drops it. */
+.is-cube .face, .pcube__face{ outline: 4px solid rgba(12,19,34,0.012); }
+
 /* ----- project cubes on the drum ----- */
 /* Cubes at the sides are dimmer than the one in the middle, with all their faces alike.
    Opacity goes on the faces, which are GPU layers, never on the blurred cards inside them:
@@ -360,7 +398,11 @@ h3{ line-height: 1.25; }
 .pcube.is-shown :is(.pcube__face, .side), .cube.is-away :is(.face, .side){ opacity: 0.6; }
 .pcube.is-shown.is-middle :is(.pcube__face, .side){ opacity: 1; }
 .pcube.is-shown:has(.pcube__hit:is(:hover, :focus-visible)) .pcube__face--front{ opacity: 1; }
-.pcube.is-shown:has(.pcube__hit:is(:hover, :focus-visible)) .pcube__face--front .card{ border-color: var(--accent); }
+.pcube.is-shown:has(.pcube__hit:is(:hover, :focus-visible)) .pcube__face--front .card{
+  border-color: var(--accent);
+  /* thicker line and a soft glow: a fading edge shows no steps */
+  box-shadow: inset 0 0 0 1px var(--accent), 0 0 3px rgba(255,107,142,0.75), 0 0 26px rgba(255,107,142,0.35);
+}
 .pcube__hit{
   position: absolute;
   inset: 0;
@@ -375,6 +417,26 @@ h3{ line-height: 1.25; }
 .is-spinning .cube .face[inert] .card{ transition: filter 250ms linear 150ms !important; }
 .is-spinning:not(.is-settling) .scene *{ pointer-events: none !important; }
 
+/* In the free space right under the project card, which stands 0.79 of its size here */
+.is-cube .dots--cube{
+  position: absolute;
+  top: calc(50% + var(--h) * 0.395 + 6px);
+  left: 50%;
+  display: flex;
+  margin: 0;
+  transform: translateX(-50%);
+  opacity: 0;
+  visibility: hidden;
+  transition: none; /* gone at once when the cube starts to move */
+}
+/* They come in only after the opening spin has fully stopped. While a dot itself turns the
+   drum (is-gliding) they stay, or they would vanish from under the pointer. */
+.is-cube.on-projects:is(:not(.is-spinning), .is-gliding) .dots--cube{
+  opacity: 1;
+  visibility: visible;
+  transition: opacity 400ms ease;
+}
+
 .hint{ margin: 0; }
 .is-cube .hint{
   position: absolute;
@@ -388,6 +450,7 @@ h3{ line-height: 1.25; }
   transition: opacity 300ms ease;
 }
 .is-cube .hint.is-done{ opacity: 0; }
+.is-spinning:not(.is-gliding) .hint{ opacity: 0; transition: none; }
 
 /* ----- faces ----- */
 .is-cube .home{ display: block; }
@@ -414,8 +477,9 @@ h3{ line-height: 1.25; }
 
 .is-cube #project{ display: grid; }
 /* The neighbours stand close behind the middle cube: a solid front keeps its text readable */
-.is-cube .project{ background: #0c1322; }
+.is-cube .project{ background: #0c1322; border-width: 2px; }
 .is-cube .project{ grid-template: 100% / 1.25fr 1fr; gap: 2.2em; align-content: stretch; align-items: center; font-size: 20px; }
+.is-cube .project .cover{ border-width: 2px; }
 .is-cube .project .shot{ height: 100%; aspect-ratio: auto; }
 .is-cube .project h2{ font-size: 2.2em; }
 
